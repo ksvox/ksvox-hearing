@@ -4,7 +4,7 @@ import {
   TYPES, OCCUPATIONS, HOPE_CLASSES, EMAIL_DOMAINS, SELF_CHECKS, MOTIVES, CONCERNS,
   PRIORITIES, MUSIC_EXP, MY_SONG, YNU, PRIVACY_NOTE,
 } from '../lib/formDef';
-import { calcAge, splitName } from '../lib/utils';
+import { calcAge, splitName, namePartsOf } from '../lib/utils';
 import { Section, Field, Chips, MultiChips, SelfScale, QuestionRow, ScheduleTable } from './FormParts';
 import Modal from './Modal';
 
@@ -25,15 +25,26 @@ export default function FormScreen({ draft, onChange, onComplete, onTeacher }) {
     return () => clearTimeout(t);
   }, [toast]);
 
-  const set = (patch) => onChange({ ...draft, answers: { ...a, ...patch } });
-  const setIn = (key, patch) => set({ [key]: { ...a[key], ...patch } });
+  // 入力のたびに最新のdraftを土台にする(古い状態で上書きして
+  // 苗字・名前のどちらかが落ちる事故を防ぐ)
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const set = (patch) => {
+    const cur = draftRef.current;
+    const next = { ...cur, answers: { ...cur.answers, ...patch } };
+    draftRef.current = next;
+    onChange(next);
+  };
+  const setIn = (key, patch) => set({ [key]: { ...draftRef.current.answers[key], ...patch } });
   const limit3 = () => setToast('3つまで選べます。選び直す時は、選んだものをもう一度タップしてください。');
   const age = calcAge({ y: Number(a.birth.y), m: Number(a.birth.m), d: Number(a.birth.d) });
 
   const tryComplete = () => {
     const miss = [];
-    if (!(a.familyName || splitName(a.name).familyName).trim()) miss.push('苗字');
-    if (!(a.givenName || splitName(a.name).givenName).trim()) miss.push('名前');
+    const parts = namePartsOf(draftRef.current.answers);
+    if (!parts.familyName) miss.push('苗字');
+    if (!parts.givenName) miss.push('名前');
+    if (parts.familyName && parts.givenName) set({ ...parts });
     if (!a.kana.trim()) miss.push('ふりがな');
     if (!a.phone.trim() && !a.emailLocal.trim()) miss.push('電話番号またはメールアドレス');
     setMissing(miss);
@@ -82,10 +93,10 @@ export default function FormScreen({ draft, onChange, onComplete, onTeacher }) {
         <Section title="基本情報">
           <div className="f-grid">
             <Field label="苗字" required>
-              <input className="f-input" autoComplete="off" placeholder="例)山田" value={a.familyName ?? splitName(a.name).familyName} onChange={(e) => { const familyName = e.target.value; const givenName = a.givenName ?? splitName(a.name).givenName; set({ familyName, givenName, name: [familyName, givenName].filter(Boolean).join(' ') }); }} />
+              <input className="f-input" autoComplete="off" placeholder="例)山田" value={a.familyName ?? splitName(a.name).familyName} onChange={(e) => { const familyName = e.target.value; const cur = draftRef.current.answers; const givenName = cur.givenName ?? splitName(cur.name).givenName; set({ familyName, givenName, name: [familyName, givenName].filter(Boolean).join(' ') }); }} />
             </Field>
             <Field label="名前" required>
-              <input className="f-input" autoComplete="off" placeholder="例)花子" value={a.givenName ?? splitName(a.name).givenName} onChange={(e) => { const givenName = e.target.value; const familyName = a.familyName ?? splitName(a.name).familyName; set({ familyName, givenName, name: [familyName, givenName].filter(Boolean).join(' ') }); }} />
+              <input className="f-input" autoComplete="off" placeholder="例)花子" value={a.givenName ?? splitName(a.name).givenName} onChange={(e) => { const givenName = e.target.value; const cur = draftRef.current.answers; const familyName = cur.familyName ?? splitName(cur.name).familyName; set({ familyName, givenName, name: [familyName, givenName].filter(Boolean).join(' ') }); }} />
             </Field>
             <Field label="ふりがな" required>
               <input className="f-input" autoComplete="off" placeholder="例)やまだ はなこ" value={a.kana} onChange={(e) => set({ kana: e.target.value })} />

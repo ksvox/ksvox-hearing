@@ -1,5 +1,5 @@
 import { SELF_CHECKS, MUSIC_EXP, MY_SONG, TYPES, emailOf, scheduleText } from '../lib/formDef';
-import { calcAge } from '../lib/utils';
+import { calcAge, fullNameOf } from '../lib/utils';
 
 function Row({ label, children }) {
   if (children == null || children === '' || (Array.isArray(children) && !children.length)) return null;
@@ -45,7 +45,7 @@ export default function AnswerSummary({ type, answers }) {
     <div className="summary">
       <div className="sum-head">
         <span className={`type-tag ${type}`}>{TYPES[type]?.label || type}</span>
-        <h2>{a.name || '(名前なし)'}<small>{a.kana}</small></h2>
+        <h2>{fullNameOf(a) || '(名前なし)'}<small>{a.kana}</small></h2>
       </div>
       <dl className="sum-grid">
         <Row label="生年月日">{birth}</Row>

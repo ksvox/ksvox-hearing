@@ -3,12 +3,12 @@ import { ChevronLeft, CloudUpload } from 'lucide-react';
 import AnswerSummary from './AnswerSummary';
 import InkPad from './InkPad';
 import Modal from './Modal';
-import { formatDate, deadlineText, fullNameOf } from '../lib/utils';
+import { formatDate, deadlineText, fullNameOf, namePartsOf } from '../lib/utils';
 import { emailOf } from '../lib/formDef';
 import { GUIDE_SUBJECT, guideMailText } from '../lib/guideMail';
 
 // シートの中身(回答のまとめ+所見の手書き)
-export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, onDelete, onCancelEnroll, onSaveNow, onDiagnosis, onSendGuide }) {
+export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, onDelete, onCancelEnroll, onSaveNow, onDiagnosis, onSendGuide, onUpdateName }) {
   const [askDelete, setAskDelete] = useState(false);
   const [askCancel, setAskCancel] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
@@ -22,6 +22,26 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
   // シート側にフルネームがあればそちらを使う
   const fullName = [fullNameOf(sheet && sheet.answers), fullNameOf(meta), meta.name || '']
     .sort((a, b) => b.length - a.length)[0] || '';
+  // 氏名の修正欄(一覧・宛名に名前が出ていない記録はここで直す)
+  const [nameEdit, setNameEdit] = useState(null);
+  const [nameMsg, setNameMsg] = useState('');
+  const sheetParts = namePartsOf(sheet && sheet.answers);
+  const metaParts = namePartsOf(meta);
+  const curParts = sheetParts.name.length >= metaParts.name.length ? sheetParts : metaParts;
+  const editParts = nameEdit || curParts;
+  const saveName = async () => {
+    if (!editParts.familyName.trim() || !editParts.givenName.trim()) {
+      setNameMsg('苗字と名前の両方を入れてください。');
+      return;
+    }
+    try {
+      await onUpdateName(editParts.familyName.trim(), editParts.givenName.trim());
+      setNameEdit(null);
+      setNameMsg('氏名を保存しました。一覧と案内メールの宛名に反映されます。');
+    } catch (e) {
+      setNameMsg('氏名を保存できませんでした。ネット接続を確認してください。');
+    }
+  };
   const guideText = meta.date ? guideMailText(meta.type, fullName, deadlineText(meta.date)) : '';
   const hasTodo = guideText.includes('【要入力');
 
@@ -80,6 +100,19 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
         {sheet && (
           <>
             <AnswerSummary type={meta.type} answers={sheet.answers} />
+            {onUpdateName && (
+              <div className="card" style={{ marginTop: 18 }}>
+                <h3 className="ink-title" style={{ marginTop: 0 }}>氏名（一覧・案内メールの宛名）</h3>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <label>苗字 <input className="f-input" style={{ width: 140 }} value={editParts.familyName}
+                    onChange={(e) => setNameEdit({ ...editParts, familyName: e.target.value })} /></label>
+                  <label>名前 <input className="f-input" style={{ width: 140 }} value={editParts.givenName}
+                    onChange={(e) => setNameEdit({ ...editParts, givenName: e.target.value })} /></label>
+                  <button className="btn primary small" onClick={saveName}>氏名を保存</button>
+                </div>
+                {nameMsg && <p style={{ fontWeight: 700 }}>{nameMsg}</p>}
+              </div>
+            )}
             <div className="card" style={{ marginTop: 18 }}>
               <h3 className="ink-title" style={{ marginTop: 0 }}>音声診断</h3>
               {diagnosis ? (
@@ -121,7 +154,7 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
       {diagOpen && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 200, background: '#fff', display: 'flex', flexDirection: 'column' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', borderBottom: '1px solid #ddd' }}>
-            <strong>音声診断（{meta.name}さん）</strong>
+            <strong>音声診断（{fullName}さん）</strong>
             <span className="spacer" />
             <button className="btn small" onClick={() => setDiagOpen(false)}>閉じる</button>
           </div>
@@ -151,7 +184,7 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
       )}
       {askDelete && (
         <Modal title="記録の削除" onClose={() => setAskDelete(false)}>
-          <p className="modal-text">{meta.name || 'この'}さんを本当に削除しますか?</p>
+          <p className="modal-text">{fullName || 'この'}さんを本当に削除しますか?</p>
           <p className="muted">リストの行も含めてすべて消え、元に戻せません。</p>
           <div className="modal-actions">
             <button className="btn" onClick={() => setAskDelete(false)}>やめる</button>
@@ -161,7 +194,7 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
       )}
       {askCancel && (
         <Modal title="入門の取り消し" onClose={() => setAskCancel(false)}>
-          <p className="modal-text">{meta.name}さんの入門を取り消して「検討中」に戻しますか?</p>
+          <p className="modal-text">{fullName}さんの入門を取り消して「検討中」に戻しますか?</p>
           <p className="muted">稽古帳の名簿に追加された分は、稽古帳の側で整理してください。</p>
           <div className="modal-actions">
             <button className="btn" onClick={() => setAskCancel(false)}>やめる</button>

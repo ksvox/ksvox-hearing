@@ -1,5 +1,5 @@
 // K's VOX ヒアリングシート — オフラインでも画面を開けるようにするための仕組み
-const CACHE = 'hearing-v3-namefix-20261230';
+const CACHE = 'hearing-v4-namefix2-20261230';
 const PRECACHE = ['/', '/manifest.json', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {

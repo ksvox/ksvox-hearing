@@ -8,7 +8,7 @@ import { loadFirebaseConfig, initFirebase } from '../lib/firebase';
 import { useCollectionData, useDocData, useOnline } from '../lib/useFirestore';
 import { getPending, upsertPending, removePending, getKiosk, setKiosk, getLocalPin, setLocalPin } from '../lib/local';
 import { emptyAnswers } from '../lib/formDef';
-import { todayStr, expireDate, closedYearMonthOf, newId, quiet, withTimeout, fullNameOf, splitName } from '../lib/utils';
+import { todayStr, expireDate, closedYearMonthOf, newId, quiet, withTimeout, fullNameOf, namePartsOf } from '../lib/utils';
 import Login from './Login';
 import PinSetup from './PinSetup';
 import ListScreen from './ListScreen';
@@ -163,11 +163,13 @@ function Main({ db, auth }) {
 
   // ---- 保存(iPad → Firebase) ----
   const sendOne = async (p) => {
+    const parts = namePartsOf(p.answers);
+    const answers = { ...p.answers, ...parts };
     const batch = writeBatch(db);
     batch.set(doc(db, 'hearings', p.id), {
       date: p.date,
       type: p.type,
-      name: fullNameOf(p.answers), familyName: p.answers.familyName || splitName(p.answers.name).familyName, givenName: p.answers.givenName || splitName(p.answers.name).givenName,
+      name: parts.name, familyName: parts.familyName, givenName: parts.givenName,
       kana: p.answers.kana || '',
       hopeClass: p.type === 'counseling' ? '' : p.answers.hopeClass || '',
       status: 'pending',
@@ -177,7 +179,7 @@ function Main({ db, auth }) {
       sheetDeleted: false,
       createdAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'hearingSheets', p.id), { answers: p.answers, strokes: p.strokes || [], voiceDiagnosis: p.voiceDiagnosis || null, guideSentAt: p.guideSentAt || null });
+    batch.set(doc(db, 'hearingSheets', p.id), { answers, strokes: p.strokes || [], voiceDiagnosis: p.voiceDiagnosis || null, guideSentAt: p.guideSentAt || null });
     await withTimeout(batch.commit(), 20000);
     removePending(p.id);
   };
@@ -235,16 +237,17 @@ function Main({ db, auth }) {
       const fromSheet = sheetName.get(h.id) || '';
       const own = fullNameOf(h);
       // 一覧用データが苗字だけでも、シート側にフルネームがあればそちらを表示
-      return { ...h, name: fromSheet.length > own.length ? fromSheet : own };
+      const name = fromSheet.length > own.length ? fromSheet : own;
+      return { ...h, ...namePartsOf({ ...h, name }) };
     });
     const local = pending.map((p) => ({
-      id: p.id, date: p.date, type: p.type, name: fullNameOf(p.answers), hopeClass: p.type === 'counseling' ? '' : p.answers.hopeClass,
+      id: p.id, date: p.date, type: p.type, ...namePartsOf(p.answers), hopeClass: p.type === 'counseling' ? '' : p.answers.hopeClass,
       status: 'unsaved', createdAtMs: p.createdAt,
     }));
     const ms = (h) => h.createdAtMs || (h.createdAt && h.createdAt.toMillis ? h.createdAt.toMillis() : 0);
     const sortDate = (h) => h.date || (h.closedYearMonth ? `${h.closedYearMonth}-01` : '');
     return [...local, ...saved].sort((a, b) => (sortDate(a) === sortDate(b) ? ms(b) - ms(a) : sortDate(a) < sortDate(b) ? 1 : -1));
-  }, [hearings, pending]);
+  }, [hearings, pending, sheets]);
 
   // ---- 入門・退学・削除 ----
   const enroll = (row, { date, cls, addRoster }) => {
@@ -287,7 +290,7 @@ function Main({ db, auth }) {
 
   if (kiosk) {
     if (kiosk.stage === 'done') {
-      return <DoneScreen name={kiosk.draft.answers.name} pinHash={pinHash} onUnlock={unlockKiosk} />;
+      return <DoneScreen name={fullNameOf(kiosk.draft.answers)} pinHash={pinHash} onUnlock={unlockKiosk} />;
     }
     return (
       <>
@@ -392,6 +395,56 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
     onBack();
   };
 
+  // 氏名の修正(既存記録で名前が落ちていた場合もここで直せる)。
+  // 一覧用データ(hearings)とシート本体(hearingSheets)の両方を同じ値にする
+  const onUpdateName = async (familyName, givenName) => {
+    const parts = namePartsOf({ familyName, givenName });
+    if (local) {
+      const cur = getPending().find((x) => x.id === id);
+      if (cur) {
+        upsertPending({ ...cur, answers: { ...cur.answers, ...parts } });
+        refreshPending();
+      }
+      return;
+    }
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'hearings', id), { ...parts });
+    batch.update(doc(db, 'hearingSheets', id), {
+      'answers.name': parts.name,
+      'answers.familyName': parts.familyName,
+      'answers.givenName': parts.givenName,
+    });
+    await batch.commit();
+  };
+
+  // 片方だけにフルネームが残っていたら、もう片方へ自動で補う
+  const backfilled = useRef('');
+  useEffect(() => {
+    if (local || !meta || meta.sheetDeleted || !remote || !remote.answers) return;
+    const fromSheet = namePartsOf(remote.answers);
+    const fromMeta = namePartsOf(meta);
+    const best = fromSheet.name.length >= fromMeta.name.length ? fromSheet : fromMeta;
+    const key = `${id}:${best.name}`;
+    if (!best.name || backfilled.current === key) return;
+    const metaStale = meta.name !== best.name || (meta.familyName || '') !== best.familyName
+      || (meta.givenName || '') !== best.givenName;
+    const sheetStale = remote.answers.name !== best.name
+      || (remote.answers.familyName || '') !== best.familyName
+      || (remote.answers.givenName || '') !== best.givenName;
+    if (!metaStale && !sheetStale) return;
+    backfilled.current = key;
+    const batch = writeBatch(db);
+    if (metaStale) batch.update(doc(db, 'hearings', id), { ...best });
+    if (sheetStale) {
+      batch.update(doc(db, 'hearingSheets', id), {
+        'answers.name': best.name,
+        'answers.familyName': best.familyName,
+        'answers.givenName': best.givenName,
+      });
+    }
+    quiet(batch.commit());
+  }, [db, id, local, meta, remote]);
+
   const onDiagnosis = (diagnosis) => {
     if (local) {
       const cur = getPending().find((p) => p.id === id);
@@ -466,6 +519,7 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
         onDelete={() => onDelete(id, true)}
         onDiagnosis={onDiagnosis}
         onSendGuide={onSendGuide}
+        onUpdateName={onUpdateName}
       />
     );
   }
@@ -478,6 +532,7 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
       sheet={meta.sheetDeleted ? null : remote}
       onDiagnosis={onDiagnosis}
       onSendGuide={onSendGuide}
+      onUpdateName={onUpdateName}
       onStrokes={onStrokes}
       onBack={back}
       onDelete={() => onDelete(id, false)}

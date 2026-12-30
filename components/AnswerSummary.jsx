@@ -45,7 +45,12 @@ export default function AnswerSummary({ type, answers }) {
     <div className="summary">
       <div className="sum-head">
         <span className={`type-tag ${type}`}>{TYPES[type]?.label || type}</span>
-        <h2>{fullNameOf(a) || '(名前なし)'}<small>{a.kana}</small></h2>
+        <div>
+          <h2>{fullNameOf(a) || '(名前なし)'}</h2>
+          {a.kana && a.kana.replace(/\s/g, '') !== fullNameOf(a).replace(/\s/g, '') && (
+            <div className="sum-kana">ふりがな：{a.kana}</div>
+          )}
+        </div>
       </div>
       <dl className="sum-grid">
         <Row label="生年月日">{birth}</Row>

@@ -233,14 +233,15 @@ function Main({ db, auth }) {
   // ---- リストの行 ----
   const rows = useMemo(() => {
     const sheetAnswers = new Map((sheets || []).map((s) => [s.id, s.answers]));
+    const sentMap = new Map((sheets || []).map((s) => [s.id, s.guideSentAt]));
     const saved = (hearings || []).filter((h) => !pending.some((p) => p.id === h.id)).map((h) => {
       // 受講者が最初に記入した苗字・名前をフルネームで表示する。
       // 一覧用データとシート本体のどちらかに名前が残っていれば拾う
-      return { ...h, ...bestNameParts(h, sheetAnswers.get(h.id)) };
+      return { ...h, ...bestNameParts(h, sheetAnswers.get(h.id)), guideSentAt: sentMap.get(h.id) || null };
     });
     const local = pending.map((p) => ({
       id: p.id, date: p.date, type: p.type, ...namePartsOf(p.answers), hopeClass: p.type === 'counseling' ? '' : p.answers.hopeClass,
-      status: 'unsaved', createdAtMs: p.createdAt,
+      status: 'unsaved', createdAtMs: p.createdAt, guideSentAt: p.guideSentAt || null,
     }));
     const ms = (h) => h.createdAtMs || (h.createdAt && h.createdAt.toMillis ? h.createdAt.toMillis() : 0);
     const sortDate = (h) => h.date || (h.closedYearMonth ? `${h.closedYearMonth}-01` : '');

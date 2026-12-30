@@ -1,6 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Plus, CloudUpload, Settings, WifiOff } from 'lucide-react';
 import { TYPES } from '../lib/formDef';
+
+function sentDay(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : `${d.getMonth() + 1}/${d.getDate()}`;
+}
 import { formatDate, expireDate, daysUntil, closedYearMonthOf, formatYearMonth, fullNameOf } from '../lib/utils';
 
 const FILTERS = [
@@ -65,7 +70,7 @@ export default function ListScreen({ rows, pendingCount, online, saving, onSave,
         <div className="brand-mark">聴</div>
         <div className="brand-text">
           <h1>ヒアリングシート</h1>
-          <span>K's VOX（2026-12-30 v7）</span>
+          <span>K's VOX（2026-12-30 v9）</span>
         </div>
         <span className="spacer" />
         {!online && <span className="pill"><WifiOff size={14} /> オフライン</span>}
@@ -125,7 +130,12 @@ export default function ListScreen({ rows, pendingCount, online, saving, onSave,
               <div key={r.id} className={`list-row ${closed ? 'closed' : ''}`} onClick={() => onOpen(r)}>
                 <span className="c-date">{closed ? formatYearMonth(closedYearMonthOf(r)) : formatDate(r.date)}</span>
                 <span>{closed ? '―' : <span className={`type-tag ${r.type}`}>{TYPES[r.type]?.short || r.type}</span>}</span>
-                <span className="c-name">{fullNameOf(r) || '(名前なし)'}</span>
+                <span className="c-name">
+                  {fullNameOf(r) || '(名前なし)'}
+                  {r.guideSentAt && (
+                    <><br /><span className="sent-mark">✉ メール送信済 {sentDay(r.guideSentAt)}</span></>
+                  )}
+                </span>
                 <span className="c-class">{r.hopeClass || '―'}</span>
                 <span>{statusText(r)}</span>
                 <span className="c-act" onClick={(e) => e.stopPropagation()}>

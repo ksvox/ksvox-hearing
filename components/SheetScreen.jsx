@@ -8,13 +8,15 @@ import { emailOf } from '../lib/formDef';
 import { GUIDE_SUBJECT, guideMailText } from '../lib/guideMail';
 
 // シートの中身(回答のまとめ+所見の手書き)
-export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, onDelete, onCancelEnroll, onSaveNow, onDiagnosis, onSendGuide, onUpdateName }) {
+export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, onDelete, onCancelEnroll, onSaveNow, onDiagnosis, onSendGuide, onCheckMailConfig, onUpdateName }) {
   const [askDelete, setAskDelete] = useState(false);
   const [askCancel, setAskCancel] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
   const [askSend, setAskSend] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendMsg, setSendMsg] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [checkMsg, setCheckMsg] = useState('');
 
   const diagnosis = sheet && sheet.voiceDiagnosis;
   const to = sheet && sheet.answers ? emailOf(sheet.answers) : '';
@@ -71,6 +73,22 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
       setSendMsg(err && err.message ? err.message : 'メールを送れませんでした。');
     } finally {
       setSending(false);
+    }
+  };
+
+  const attachmentKb = diagnosis && diagnosis.html
+    ? Math.round(new TextEncoder().encode(diagnosis.html).length / 1024) : 0;
+
+  const checkMailConfig = async () => {
+    if (!onCheckMailConfig) return;
+    setChecking(true);
+    setCheckMsg('');
+    try {
+      setCheckMsg(await onCheckMailConfig());
+    } catch (err) {
+      setCheckMsg(err && err.message ? err.message : '設定確認ができませんでした。');
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -167,14 +185,18 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
         <Modal title="案内メールの送信" onClose={() => setAskSend(false)}>
           <p className="modal-text">{to} へ送ります</p>
           <p className="muted">件名：{GUIDE_SUBJECT}<br />
-            添付：{diagnosis ? '音声診断結果.html' : 'なし'}
+            添付：{diagnosis ? `音声診断結果.html（約${attachmentKb}KB）` : 'なし'}
             {meta.type !== 'counseling' && <><br />入門期限：{deadlineText(meta.date)}</>}
           </p>
           {hasTodo && <p style={{ color: '#b3261e', fontWeight: 700 }}>
             文面に【要入力】が残っています（振込先など）。このまま送ると、その文字も一緒に送られます。</p>}
           <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 260, overflowY: 'auto', background: '#f7f7f7', padding: 12, borderRadius: 10, fontSize: 13 }}>{guideText}</pre>
           {sendMsg && <p style={{ color: '#b3261e', fontWeight: 700 }}>{sendMsg}</p>}
+          {checkMsg && <pre style={{ whiteSpace: 'pre-wrap', background: '#f7f7f7', padding: 12, borderRadius: 10, fontSize: 13 }}>{checkMsg}</pre>}
           <div className="modal-actions">
+            <button className="btn" disabled={checking || sending} onClick={checkMailConfig}>
+              {checking ? '確認中…' : '送信設定を確認'}
+            </button>
             <button className="btn" onClick={() => setAskSend(false)}>やめる</button>
             <button className="btn primary" disabled={sending} onClick={sendGuide}>
               {sending ? '送信中…（最大1分ほど）' : 'この内容で送る'}

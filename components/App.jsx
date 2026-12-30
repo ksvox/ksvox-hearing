@@ -454,11 +454,58 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
     }
   };
 
-  const onSendGuide = async (payload) => {
+  const postSendGuide = async (body, timeoutMs) => {
     if (!navigator.onLine) throw new Error('ネットに接続してから送ってください。');
     const user = auth && auth.currentUser;
     if (!user) throw new Error('ログインし直してから送ってください。');
-    const token = await user.getIdToken();
+    // ログイン確認の取得も含めて時間切れにする(iPadで画面が変わらない対策)。
+    // AbortSignal.timeout は古いSafariで使えないため、手で時間切れを作る
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const token = await Promise.race([
+        user.getIdToken(),
+        new Promise((_, reject) => {
+          const check = setInterval(() => {
+            if (ctrl.signal.aborted) {
+              clearInterval(check);
+              const e = new Error('timeout'); e.name = 'AbortError'; reject(e);
+            }
+          }, 200);
+          setTimeout(() => clearInterval(check), timeoutMs + 1000);
+        }),
+      ]);
+      const r = await fetch('/api/send-guide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        throw new Error(data.error
+          || `メールを送れませんでした。サーバーが理由を返しませんでした。（HTTP ${r.status}）この表示をそのままシロに伝えてください。`);
+      }
+      return data;
+    } catch (e) {
+      if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+        throw new Error('送信で時間切れになりました。メールが届いていないか確認してから、もう一度送ってください。この表示をそのままシロに伝えてください。');
+      }
+      if (e && /メールを送れませんでした|ログイン|ネットに接続/.test(e.message || '')) throw e;
+      throw new Error(`送信できませんでした。ネット接続を確認して、もう一度送ってください。（${(e && e.message) || e}）この表示をそのままシロに伝えてください。`);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // 送信設定の確認(メールは送らない)。受け口PHPのURL・合言葉と
+  // SMTP接続が合っているかを、サーバー側で調べて表示する
+  const onCheckMailConfig = async () => {
+    const data = await postSendGuide({ checkOnly: true }, 30000);
+    return data.report || '設定確認の結果が返りませんでした。';
+  };
+
+  const onSendGuide = async (payload) => {
     // 添付HTMLはbase64にして送る(通信途中の検査で止められにくくするため)。
     // 端末(iPad等)による送信制限はない。送信はサーバー側で行う。
     const { diagnosisHtml, ...rest } = payload || {};
@@ -471,30 +518,8 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
       }
       body.diagnosisHtmlB64 = btoa(bin);
     }
-    // AbortSignal.timeout は古いSafariで使えないため、手で時間切れを作る
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 75000);
-    let r;
-    try {
-      r = await fetch('/api/send-guide', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(body),
-        signal: ctrl.signal,
-      });
-    } catch (e) {
-      if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
-        throw new Error('送信で時間切れになりました。メールが届いていないか確認してから、もう一度送ってください。');
-      }
-      throw new Error(`送信できませんでした。ネット接続を確認して、もう一度送ってください。（${(e && e.message) || e}）この表示をそのままシロに伝えてください。`);
-    } finally {
-      clearTimeout(timer);
-    }
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      throw new Error(data.error
-        || `メールを送れませんでした。サーバーが理由を返しませんでした。（HTTP ${r.status}）この表示をそのままシロに伝えてください。`);
-    }
+    // サーバーは50秒以内に必ず結果を返す。画面側は65秒で見切る
+    await postSendGuide(body, 65000);
     const sentAt = new Date().toISOString();
     if (local) {
       const cur = getPending().find((p) => p.id === id);
@@ -519,6 +544,7 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
         onDelete={() => onDelete(id, true)}
         onDiagnosis={onDiagnosis}
         onSendGuide={onSendGuide}
+        onCheckMailConfig={onCheckMailConfig}
         onUpdateName={onUpdateName}
       />
     );
@@ -532,6 +558,7 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
       sheet={meta.sheetDeleted ? null : remote}
       onDiagnosis={onDiagnosis}
       onSendGuide={onSendGuide}
+      onCheckMailConfig={onCheckMailConfig}
       onUpdateName={onUpdateName}
       onStrokes={onStrokes}
       onBack={back}

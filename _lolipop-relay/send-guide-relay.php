@@ -40,6 +40,12 @@ if (!isset($data['secret']) || !hash_equals($SECRET, (string)$data['secret'])) {
     fail(403, '合言葉が合いません。環境変数 MAIL_RELAY_SECRET と受け口PHPの合言葉を確認してください');
 }
 
+// 設定確認(メールは送らない)。URLと合言葉が合っていることだけ返す
+if (!empty($data['checkOnly'])) {
+    echo json_encode(array('ok' => true, 'checkOnly' => true), JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 $to = isset($data['to']) ? trim((string)$data['to']) : '';
 $subject = isset($data['subject']) ? trim((string)$data['subject']) : '';
 $text = isset($data['text']) ? (string)$data['text'] : '';

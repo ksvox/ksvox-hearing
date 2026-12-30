@@ -73,10 +73,10 @@ $body = "--{$boundary}\r\n"
     . chunk_split(base64_encode($text)) . "\r\n";
 
 if (!empty($data['attachment']) && is_array($data['attachment'])) {
-    $filename = isset($data['attachment']['filename']) ? (string)$data['attachment']['filename'] : '音声診断結果.html';
+    $filename = isset($data['attachment']['filename']) ? (string)$data['attachment']['filename'] : '音声診断結果.pdf';
     $filename = preg_replace('/[\r\n"\\\\\/]/u', '', $filename);
     if ($filename === '') {
-        $filename = '音声診断結果.html';
+        $filename = '音声診断結果.pdf';
     }
     $content = isset($data['attachment']['contentB64'])
         ? base64_decode((string)$data['attachment']['contentB64'], true)
@@ -84,9 +84,14 @@ if (!empty($data['attachment']) && is_array($data['attachment'])) {
     if ($content === false || strlen($content) > 3 * 1024 * 1024) {
         fail(400, '添付ファイルを読めませんでした');
     }
+    // 添付の形式はPDFのみ許可する(2026-12-30 v6)
+    $contentType = isset($data['attachment']['contentType']) ? (string)$data['attachment']['contentType'] : 'application/pdf';
+    if ($contentType !== 'application/pdf') {
+        $contentType = 'application/pdf';
+    }
     $encodedName = '=?UTF-8?B?' . base64_encode($filename) . '?=';
     $body .= "--{$boundary}\r\n"
-        . "Content-Type: text/html; charset=UTF-8; name=\"{$encodedName}\"\r\n"
+        . "Content-Type: {$contentType}; name=\"{$encodedName}\"\r\n"
         . "Content-Transfer-Encoding: base64\r\n"
         . "Content-Disposition: attachment; filename=\"{$encodedName}\"\r\n\r\n"
         . chunk_split(base64_encode($content)) . "\r\n";

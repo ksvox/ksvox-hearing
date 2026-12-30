@@ -22,9 +22,20 @@
 //
 // 設定確認: POST { checkOnly: true } で、メールを送らずに
 //  環境変数の有無・受け口PHPのURLと合言葉・SMTP接続可否を確認できる。
+//
+// 2026-12-30 v6: 添付はHTMLではなくPDF。保存済みHTMLをサーバー側で
+// PDFに変換して添付する(画面から大きなデータを送らない形は維持)。
+// 2026-12-30 v5: ログイン確認は X-Id-Token ヘッダーで受け取る。
+// 2026-12-30 v4: 本番で確認した403の原因は、デプロイナウ前段
+// (CloudFront/WAF)が約16KBを超えるPOST本文を「403 Request blocked」で
+// 遮断すること。診断結果HTML(数百KB)を画面から送ると、サーバーに届く前に
+// 403になる。そこで添付は画面から送らず、保存済みシートのIDだけを受け取り、
+// サーバーがFirestoreから診断結果HTMLを読み取って添付する(本文は数百バイト)。
+import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import { GUIDE_SUBJECT, guideMailText } from '../../lib/guideMail';
 import { deadlineText } from '../../lib/utils';
+import { diagnosisHtmlToPdf } from '../../lib/diagnosisPdf';
 
 export const config = { api: { bodyParser: { sizeLimit: '4mb' } } };
 
@@ -53,36 +64,122 @@ function withDeadline(promise, ms, label) {
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
-async function verifyTeacher(req) {
-  const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  const apiKey = (process.env.FIREBASE_API_KEY || '').trim();
-  if (!token || !apiKey) return { ok: false, reason: 'ログイン確認ができませんでした。もう一度ログインしてから送ってください。' };
-  const t = timeoutSignal(AUTH_MS);
+const TEACHER_EMAILS = ['info@ksvox.net', 'nobu@ksvox.net'];
+let certCache = { at: 0, certs: null };
+
+function decodeJwt(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
   try {
-    const r = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken: token }),
-        signal: t.signal,
-      }
-    );
-    if (!r.ok) return { ok: false, reason: 'ログイン確認ができませんでした。もう一度ログインしてから送ってください。' };
-    const data = await r.json();
-    const email = data.users && data.users[0] && data.users[0].email;
-    return email === 'info@ksvox.net'
-      ? { ok: true }
-      : { ok: false, reason: 'このアカウントでは案内メールを送れません。' };
+    const dec = (x) => JSON.parse(Buffer.from(x.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+    return { header: dec(parts[0]), payload: dec(parts[1]), signed: `${parts[0]}.${parts[1]}`,
+      signature: Buffer.from(parts[2].replace(/-/g, '+').replace(/_/g, '/'), 'base64') };
   } catch (e) {
-    const timedOut = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
-    return {
-      ok: false,
-      reason: timedOut
-        ? 'ログイン確認で時間切れになりました。少し待って、もう一度送ってください。'
-        : 'ログイン確認ができませんでした。もう一度ログインしてから送ってください。',
-    };
+    return null;
+  }
+}
+
+// FirebaseのIDトークンの署名をGoogleの公開鍵で直接確かめる。
+// identitytoolkitへの問い合わせだけに頼ると、失敗理由が分からなかったため。
+async function verifyJwtSignature(jwt) {
+  if (!jwt || !jwt.header.kid) return '署名情報がありません';
+  if (Date.now() - certCache.at > 3600000 || !certCache.certs) {
+    const t = timeoutSignal(AUTH_MS);
+    try {
+      const r = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+        { signal: t.signal });
+      if (!r.ok) return `公開鍵を取得できませんでした(HTTP ${r.status})`;
+      certCache = { at: Date.now(), certs: await r.json() };
+    } catch (e) {
+      return `公開鍵を取得できませんでした(${(e && e.name) || e})`;
+    } finally {
+      t.done();
+    }
+  }
+  const cert = certCache.certs[jwt.header.kid];
+  if (!cert) return '公開鍵が見つかりませんでした';
+  try {
+    const ok = crypto.createVerify('RSA-SHA256').update(jwt.signed).verify(cert, jwt.signature);
+    return ok ? '' : '署名が合いませんでした';
+  } catch (e) {
+    return `署名確認でエラー(${(e && e.message) || e})`;
+  }
+}
+
+async function verifyTeacher(req) {
+  // ログイン情報は Authorization ではなく X-Id-Token で受け取る
+  // (クロの指示 2026-12-30。前段で Authorization が止められる対策)
+  const token = String(req.headers['x-id-token'] || '').trim();
+  const apiKey = (process.env.FIREBASE_API_KEY || '').trim();
+  const projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  if (!token) return { ok: false, reason: 'ログイン確認ができませんでした（詳細: ログイン情報が送られていません）。もう一度ログインしてから送ってください。' };
+  const jwt = decodeJwt(token);
+  if (!jwt) return { ok: false, reason: 'ログイン確認ができませんでした（詳細: ログイン情報の形式が違います）。もう一度ログインしてから送ってください。' };
+  const pl = jwt.payload || {};
+  const detail = `アカウント=${pl.email || '不明'} / 対象=${pl.aud || '不明'} / 有効期限=${pl.exp ? new Date(pl.exp * 1000).toISOString() : '不明'}`;
+  if (pl.exp && pl.exp * 1000 < Date.now()) {
+    return { ok: false, reason: `ログイン確認ができませんでした（詳細: ログインの有効期限切れ。${detail}）。一度ログアウトして、もう一度ログインしてから送ってください。` };
+  }
+  if (projectId && pl.aud !== projectId) {
+    return { ok: false, reason: `ログイン確認ができませんでした（詳細: ログイン先が違います。${detail} / サーバー側=${projectId}）。一度ログアウトして、もう一度ログインしてから送ってください。` };
+  }
+  const sigError = await verifyJwtSignature(jwt);
+  if (sigError) {
+    // 公開鍵が取れない場合だけ、従来の問い合わせ方式へ切り替える
+    if (apiKey) {
+      const t = timeoutSignal(AUTH_MS);
+      try {
+        const r = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${apiKey}`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken: token }), signal: t.signal }
+        );
+        const data = await r.json().catch(() => ({}));
+        if (r.ok && data.users && data.users[0]) {
+          const email = data.users[0].email;
+          return TEACHER_EMAILS.includes(email)
+            ? { ok: true, email, token }
+            : { ok: false, reason: `このアカウント（${email}）では案内メールを送れません。` };
+        }
+        const code = (data.error && data.error.message) || `HTTP ${r.status}`;
+        return { ok: false, reason: `ログイン確認ができませんでした（詳細: ${sigError} / 問い合わせ結果=${code} / ${detail}）。一度ログアウトして、もう一度ログインしてから送ってください。` };
+      } catch (e) {
+        return { ok: false, reason: `ログイン確認ができませんでした（詳細: ${sigError} / 問い合わせ失敗=${(e && e.name) || e} / ${detail}）。少し待って、もう一度送ってください。` };
+      } finally {
+        t.done();
+      }
+    }
+    return { ok: false, reason: `ログイン確認ができませんでした（詳細: ${sigError} / ${detail}）。一度ログアウトして、もう一度ログインしてから送ってください。` };
+  }
+  if (!TEACHER_EMAILS.includes(pl.email)) {
+    return { ok: false, reason: `このアカウント（${pl.email || '不明'}）では案内メールを送れません。` };
+  }
+  return { ok: true, email: pl.email, token };
+}
+
+// 保存済みシートから診断結果HTMLを読み取る(画面から大きな添付を送らないため)。
+// 先生のログイン情報で読むので、Firestoreのルールで許可された範囲だけ読める。
+async function fetchDiagnosisHtml(token, hearingId) {
+  const projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  if (!projectId) return { error: 'サーバー側のFirebase設定（FIREBASE_PROJECT_ID）が未設定です。' };
+  if (!/^[A-Za-z0-9_-]+$/.test(String(hearingId || ''))) return { error: 'シートのIDが正しくありません。' };
+  const t = timeoutSignal(10000);
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/hearingSheets/${encodeURIComponent(hearingId)}`;
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: t.signal });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const code = (data.error && (data.error.status || data.error.message)) || `HTTP ${r.status}`;
+      return { error: `保存済みの診断結果を読み取れませんでした（${code}）。シートを保存してから、もう一度送ってください。` };
+    }
+    const html = data.fields && data.fields.voiceDiagnosis
+      && data.fields.voiceDiagnosis.mapValue && data.fields.voiceDiagnosis.mapValue.fields
+      && data.fields.voiceDiagnosis.mapValue.fields.html
+      && data.fields.voiceDiagnosis.mapValue.fields.html.stringValue;
+    if (!html) return { error: '保存済みシートに診断結果が見つかりませんでした。音声診断をして保存してから、もう一度送ってください。' };
+    return { html };
+  } catch (e) {
+    return { error: `保存済みの診断結果を読み取れませんでした（${(e && e.name) || e}）。少し待って、もう一度送ってください。` };
   } finally {
     t.done();
   }
@@ -142,7 +239,7 @@ function describeSmtpError(e, triedPorts) {
 
 // 受け口PHPへ渡す。err.definite=true は「メールは送られていない」と
 // 確定できる失敗で、その場合だけSMTPへ切り替えてよい。
-async function sendViaRelay(cfg, mail, diagnosisHtml) {
+async function sendViaRelay(cfg, mail, diagnosisPdf) {
   const t = timeoutSignal(RELAY_MS);
   try {
     const r = await fetch(cfg.relayUrl, {
@@ -154,8 +251,8 @@ async function sendViaRelay(cfg, mail, diagnosisHtml) {
         from: mail.from,
         subject: mail.subject,
         text: mail.text,
-        attachment: diagnosisHtml
-          ? { filename: '音声診断結果.html', contentB64: Buffer.from(diagnosisHtml, 'utf8').toString('base64') }
+        attachment: diagnosisPdf
+          ? { filename: '音声診断結果.pdf', contentType: 'application/pdf', contentB64: diagnosisPdf.toString('base64') }
           : null,
       }),
       signal: t.signal,
@@ -185,9 +282,23 @@ async function sendViaRelay(cfg, mail, diagnosisHtml) {
 }
 
 // 設定確認(メールは送らない)。両経路を並行して調べ、約10秒で結果を返す。
-async function checkConfig(cfg) {
+async function checkConfig(cfg, authInfo, body) {
   const lines = [];
+  lines.push(`ログイン確認: OK（${authInfo.email}）`);
   lines.push(`環境変数: 受け口PHP ${cfg.hasRelay ? '設定あり' : '未設定'} / SMTP ${cfg.hasSmtp ? '設定あり' : '未設定'} / 振込先 GUIDE_BANK_INFO ${cfg.bank ? '設定あり' : '未設定'}`);
+  if (body && body.hearingId && body.hasDiagnosis) {
+    const got = await fetchDiagnosisHtml(authInfo.token, body.hearingId);
+    if (got.html) {
+      try {
+        const pdf = diagnosisHtmlToPdf(got.html);
+        lines.push(`添付: 保存済みの診断結果からPDFを作れました（音声診断結果.pdf、約${Math.round(pdf.length / 1024)}KB）。`);
+      } catch (e) {
+        lines.push(`添付: 診断結果のPDF作成に失敗しました（${(e && e.message) || e}）。`);
+      }
+    } else {
+      lines.push(`添付: ${got.error}`);
+    }
+  }
   const jobs = [];
 
   if (cfg.hasRelay) {
@@ -260,20 +371,28 @@ export default async function handler(req, res) {
   const body = req.body || {};
 
   if (body.checkOnly) {
-    const report = await checkConfig(cfg);
+    const report = await checkConfig(cfg, auth, body);
     res.status(200).json({ ok: true, checkOnly: true, report });
     return;
   }
 
   const { to, name, type, date } = body;
   let diagnosisHtml = '';
-  if (body.diagnosisHtmlB64) {
+  if (body.hearingId && body.hasDiagnosis) {
+    const got = await fetchDiagnosisHtml(auth.token, body.hearingId);
+    if (!got.html) {
+      res.status(502).json({ error: got.error });
+      return;
+    }
+    diagnosisHtml = got.html;
+  }
+  if (!diagnosisHtml && body.diagnosisHtmlB64) {
     try {
       diagnosisHtml = Buffer.from(String(body.diagnosisHtmlB64), 'base64').toString('utf8');
     } catch (e) {
       diagnosisHtml = '';
     }
-  } else if (body.diagnosisHtml) {
+  } else if (!diagnosisHtml && body.diagnosisHtml) {
     diagnosisHtml = String(body.diagnosisHtml);
   }
   const attachmentKb = diagnosisHtml ? Math.round(Buffer.byteLength(diagnosisHtml, 'utf8') / 1024) : 0;
@@ -301,14 +420,28 @@ export default async function handler(req, res) {
     return;
   }
 
+  let diagnosisPdf = null;
+  if (diagnosisHtml) {
+    try {
+      diagnosisPdf = diagnosisHtmlToPdf(diagnosisHtml);
+    } catch (e) {
+      console.error('診断結果PDF作成エラー', e && e.message);
+      res.status(502).json({
+        error: `診断結果のPDFを作成できませんでした（${(e && e.message) || e}）。音声診断をやり直して保存してから、もう一度送ってください。この表示をそのままシロに伝えてください。`,
+      });
+      return;
+    }
+  }
+  const pdfKb = diagnosisPdf ? Math.round(diagnosisPdf.length / 1024) : 0;
+
   const deadline = date ? deadlineText(date) : '';
   const mail = {
     from: (process.env.MAIL_FROM || '').trim() || cfg.user || 'info@ksvox.net',
     to,
     subject: GUIDE_SUBJECT,
     text: guideMailText(type, name, deadline, cfg.bank),
-    attachments: diagnosisHtml
-      ? [{ filename: '音声診断結果.html', content: diagnosisHtml, contentType: 'text/html; charset=utf-8' }]
+    attachments: diagnosisPdf
+      ? [{ filename: '音声診断結果.pdf', content: diagnosisPdf, contentType: 'application/pdf' }]
       : [],
   };
 
@@ -316,15 +449,15 @@ export default async function handler(req, res) {
 
   if (cfg.hasRelay) {
     try {
-      await sendViaRelay(cfg, mail, diagnosisHtml);
-      res.status(200).json({ ok: true, via: 'relay', attachmentKb });
+      await sendViaRelay(cfg, mail, diagnosisPdf);
+      res.status(200).json({ ok: true, via: 'relay', attachmentKb: pdfKb });
       return;
     } catch (e) {
       errors.push(e.message);
       console.error('案内メール送信エラー(relay)', e && e.message);
       if (!e.definite) {
         res.status(502).json({
-          error: `メールを送れませんでした。${errors.join(' / ')}（添付 約${attachmentKb}KB）この表示をそのままシロに伝えてください。`,
+          error: `メールを送れませんでした。${errors.join(' / ')}（添付PDF 約${pdfKb}KB）この表示をそのままシロに伝えてください。`,
         });
         return;
       }
@@ -341,7 +474,7 @@ export default async function handler(req, res) {
       try {
         // eslint-disable-next-line no-await-in-loop
         await sendOnce(cfg, port, mail);
-        res.status(200).json({ ok: true, via: 'smtp', port, attachmentKb });
+        res.status(200).json({ ok: true, via: 'smtp', port, attachmentKb: pdfKb });
         return;
       } catch (e) {
         lastError = e;
@@ -354,6 +487,6 @@ export default async function handler(req, res) {
   }
 
   res.status(502).json({
-    error: `メールを送れませんでした。${errors.join(' / ')}（添付 約${attachmentKb}KB）この表示をそのままシロに伝えてください。`,
+    error: `メールを送れませんでした。${errors.join(' / ')}（添付PDF 約${pdfKb}KB）この表示をそのままシロに伝えてください。`,
   });
 }

@@ -3,12 +3,12 @@ import { ChevronLeft, CloudUpload } from 'lucide-react';
 import AnswerSummary from './AnswerSummary';
 import InkPad from './InkPad';
 import Modal from './Modal';
-import { formatDate, deadlineText, fullNameOf, namePartsOf } from '../lib/utils';
+import { formatDate, deadlineText, bestNameParts } from '../lib/utils';
 import { emailOf } from '../lib/formDef';
 import { GUIDE_SUBJECT, guideMailText } from '../lib/guideMail';
 
 // シートの中身(回答のまとめ+所見の手書き)
-export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, onDelete, onCancelEnroll, onSaveNow, onDiagnosis, onSendGuide, onCheckMailConfig, onUpdateName }) {
+export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, onDelete, onCancelEnroll, onSaveNow, onDiagnosis, onSendGuide, onCheckMailConfig }) {
   const [askDelete, setAskDelete] = useState(false);
   const [askCancel, setAskCancel] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
@@ -20,30 +20,10 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
 
   const diagnosis = sheet && sheet.voiceDiagnosis;
   const to = sheet && sheet.answers ? emailOf(sheet.answers) : '';
-  // メールの宛名は「苗字 名前 さま」。一覧用データが苗字だけでも、
-  // シート側にフルネームがあればそちらを使う
-  const fullName = [fullNameOf(sheet && sheet.answers), fullNameOf(meta), meta.name || '']
-    .sort((a, b) => b.length - a.length)[0] || '';
-  // 氏名の修正欄(一覧・宛名に名前が出ていない記録はここで直す)
-  const [nameEdit, setNameEdit] = useState(null);
-  const [nameMsg, setNameMsg] = useState('');
-  const sheetParts = namePartsOf(sheet && sheet.answers);
-  const metaParts = namePartsOf(meta);
-  const curParts = sheetParts.name.length >= metaParts.name.length ? sheetParts : metaParts;
-  const editParts = nameEdit || curParts;
-  const saveName = async () => {
-    if (!editParts.familyName.trim() || !editParts.givenName.trim()) {
-      setNameMsg('苗字と名前の両方を入れてください。');
-      return;
-    }
-    try {
-      await onUpdateName(editParts.familyName.trim(), editParts.givenName.trim());
-      setNameEdit(null);
-      setNameMsg('氏名を保存しました。一覧と案内メールの宛名に反映されます。');
-    } catch (e) {
-      setNameMsg('氏名を保存できませんでした。ネット接続を確認してください。');
-    }
-  };
+  // 一覧・所見・メールの宛名は、受講者が最初に記入した苗字・名前の
+  // フルネーム。一覧用データとシート本体の両方から拾う(再入力は不要)
+  const nameParts = bestNameParts(meta, sheet && sheet.answers);
+  const fullName = nameParts.name;
   const guideText = meta.date ? guideMailText(meta.type, fullName, deadlineText(meta.date)) : '';
   const hasTodo = guideText.includes('【要入力');
 
@@ -76,15 +56,13 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
     }
   };
 
-  const attachmentKb = diagnosis && diagnosis.html
-    ? Math.round(new TextEncoder().encode(diagnosis.html).length / 1024) : 0;
 
   const checkMailConfig = async () => {
     if (!onCheckMailConfig) return;
     setChecking(true);
     setCheckMsg('');
     try {
-      setCheckMsg(await onCheckMailConfig());
+      setCheckMsg(await onCheckMailConfig({ hasDiagnosis: !!diagnosis }));
     } catch (err) {
       setCheckMsg(err && err.message ? err.message : '設定確認ができませんでした。');
     } finally {
@@ -117,20 +95,7 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
         )}
         {sheet && (
           <>
-            <AnswerSummary type={meta.type} answers={sheet.answers} />
-            {onUpdateName && (
-              <div className="card" style={{ marginTop: 18 }}>
-                <h3 className="ink-title" style={{ marginTop: 0 }}>氏名（一覧・案内メールの宛名）</h3>
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-                  <label>苗字 <input className="f-input" style={{ width: 140 }} value={editParts.familyName}
-                    onChange={(e) => setNameEdit({ ...editParts, familyName: e.target.value })} /></label>
-                  <label>名前 <input className="f-input" style={{ width: 140 }} value={editParts.givenName}
-                    onChange={(e) => setNameEdit({ ...editParts, givenName: e.target.value })} /></label>
-                  <button className="btn primary small" onClick={saveName}>氏名を保存</button>
-                </div>
-                {nameMsg && <p style={{ fontWeight: 700 }}>{nameMsg}</p>}
-              </div>
-            )}
+            <AnswerSummary type={meta.type} answers={{ ...sheet.answers, ...nameParts }} />
             <div className="card" style={{ marginTop: 18 }}>
               <h3 className="ink-title" style={{ marginTop: 0 }}>音声診断</h3>
               {diagnosis ? (
@@ -185,7 +150,7 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
         <Modal title="案内メールの送信" onClose={() => setAskSend(false)}>
           <p className="modal-text">{to} へ送ります</p>
           <p className="muted">件名：{GUIDE_SUBJECT}<br />
-            添付：{diagnosis ? `音声診断結果.html（約${attachmentKb}KB）` : 'なし'}
+            添付：{diagnosis ? '音声診断結果.pdf' : 'なし'}
             {meta.type !== 'counseling' && <><br />入門期限：{deadlineText(meta.date)}</>}
           </p>
           {hasTodo && <p style={{ color: '#b3261e', fontWeight: 700 }}>

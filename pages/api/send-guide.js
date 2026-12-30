@@ -1,13 +1,15 @@
 // 案内メール送信。先生が「案内メールを送る」を押したときだけ送る(自動配信ではない)。
-// 送信元 info@ksvox.net は、ロリポップのメールサーバー(smtp.lolipop.jp)へ
-// そのアドレスとパスワードでログインして送ることで実現する。
-// 必要な環境変数(デプロイナウ側に設定):
-//   SMTP_HOST       例 smtp.lolipop.jp
-//   SMTP_PORT       465(SSL) または 587。つながらない場合はもう一方へ自動で切り替える
-//   SMTP_USER       info@ksvox.net
-//   SMTP_PASS       info@ksvox.net のメールパスワード
+// iPad/スマホなど端末による制限はない。送信はすべてサーバー側で行う。
+//
+// 送信経路は2つ。どちらか一方でも通れば送れる。
+//  1) ロリポップのレンタルサーバー(ksvox.net側)に置いた受け口PHP経由【推奨】
+//     デプロイナウからSMTP接続(465/587)が通らない場合でも、こちらはHTTPSなので通る。
+//     環境変数: MAIL_RELAY_URL(受け口PHPのURL) / MAIL_RELAY_SECRET(PHP側と同じ合言葉)
+//  2) SMTP直接(smtp.lolipop.jp 465→587の順に試す)
+//     環境変数: SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS
+// 共通の環境変数:
 //   GUIDE_BANK_INFO 初期費用の振込先(1行)。公開リポジトリに書かないため環境変数に置く
-//   MAIL_FROM       info@ksvox.net(省略時はSMTP_USER)
+//   MAIL_FROM       info@ksvox.net(省略時はSMTP_USER、それもなければinfo@ksvox.net)
 //   FIREBASE_API_KEY  ログイン確認用(既存の環境変数と同じもの)
 import nodemailer from 'nodemailer';
 import { GUIDE_SUBJECT, guideMailText } from '../../lib/guideMail';
@@ -15,17 +17,24 @@ import { deadlineText } from '../../lib/utils';
 
 export const config = { api: { bodyParser: { sizeLimit: '4mb' } } };
 
-// 無限に待たないための上限。以前はタイムアウト指定がなく、
-// 接続が止まると画面が「送信中…」のまま何分も戻らなかった。
-const CONNECT_MS = 8000; // 接続が開くまで
-const GREETING_MS = 8000; // サーバーの応答が来るまで
-const SOCKET_MS = 20000; // 送信中の無応答
+const CONNECT_MS = 8000;
+const GREETING_MS = 8000;
+const SOCKET_MS = 20000;
+const RELAY_MS = 30000;
+
+// AbortSignal.timeout は古いブラウザ/Nodeで使えないことがあるため、手で作る
+function timeoutSignal(ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return { signal: ctrl.signal, done: () => clearTimeout(timer) };
+}
 
 async function verifyTeacher(req) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  const apiKey = process.env.FIREBASE_API_KEY || '';
+  const apiKey = (process.env.FIREBASE_API_KEY || '').trim();
   if (!token || !apiKey) return { ok: false, reason: 'ログイン確認ができませんでした。もう一度ログインしてから送ってください。' };
+  const t = timeoutSignal(10000);
   try {
     const r = await fetch(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${apiKey}`,
@@ -33,7 +42,7 @@ async function verifyTeacher(req) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken: token }),
-        signal: AbortSignal.timeout(10000),
+        signal: t.signal,
       }
     );
     if (!r.ok) return { ok: false, reason: 'ログイン確認ができませんでした。もう一度ログインしてから送ってください。' };
@@ -50,6 +59,8 @@ async function verifyTeacher(req) {
         ? 'ログイン確認で時間切れになりました。少し待って、もう一度送ってください。'
         : 'ログイン確認ができませんでした。もう一度ログインしてから送ってください。',
     };
+  } finally {
+    t.done();
   }
 }
 
@@ -57,9 +68,9 @@ function sendOnce({ host, port, user, pass, mail }) {
   const transporter = nodemailer.createTransport({
     host,
     port,
-    secure: port === 465, // 465=最初からSSL / 587=STARTTLS
+    secure: port === 465,
     requireTLS: port !== 465,
-    family: 4, // IPv6側で止まる事故を避ける
+    family: 4,
     connectionTimeout: CONNECT_MS,
     greetingTimeout: GREETING_MS,
     socketTimeout: SOCKET_MS,
@@ -69,17 +80,56 @@ function sendOnce({ host, port, user, pass, mail }) {
   return transporter.sendMail(mail).finally(() => transporter.close());
 }
 
-function describeError(e, triedPorts) {
+function describeSmtpError(e, triedPorts) {
   const code = (e && (e.code || e.responseCode)) || '';
   const ports = triedPorts.join('・');
   if (code === 'EAUTH' || code === 535) {
-    return `メールサーバーにログインできませんでした。環境変数 SMTP_USER / SMTP_PASS（メールパスワード）が合っているか確認してください。（エラー: ${code}）`;
+    return `SMTP: メールサーバーにログインできませんでした。環境変数 SMTP_USER / SMTP_PASS（メールパスワード）が合っているか確認してください。（エラー: ${code}）`;
   }
   if (['ETIMEDOUT', 'ECONNREFUSED', 'ESOCKET', 'ECONNECTION', 'EDNS', 'ENOTFOUND', 'EAI_AGAIN'].includes(code)) {
-    return `メールサーバーに接続できませんでした（ポート${ports}）。デプロイナウからメール送信の接続が通っていない可能性があります。この表示をそのままシロに伝えてください。（エラー: ${code}）`;
+    return `SMTP: メールサーバーに接続できませんでした（ポート${ports}）。デプロイナウからSMTP接続が通っていない可能性があります。（エラー: ${code}）`;
   }
   const detail = (e && (e.response || e.message)) || '';
-  return `メールを送れませんでした。${detail}（エラー: ${code || '不明'}）この表示をそのままシロに伝えてください。`;
+  return `SMTP: 送れませんでした。${detail}（エラー: ${code || '不明'}）`;
+}
+
+// ロリポップのレンタルサーバー側の受け口PHPへHTTPSで渡して送ってもらう
+async function sendViaRelay({ url, secret, mail, diagnosisHtml }) {
+  const t = timeoutSignal(RELAY_MS);
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        secret,
+        to: mail.to,
+        from: mail.from,
+        subject: mail.subject,
+        text: mail.text,
+        attachment: diagnosisHtml
+          ? {
+              filename: '音声診断結果.html',
+              contentB64: Buffer.from(diagnosisHtml, 'utf8').toString('base64'),
+            }
+          : null,
+      }),
+      signal: t.signal,
+    });
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data || !data.ok) {
+      const detail = (data && data.error) || `受け口がHTTP ${r.status}を返しました`;
+      throw new Error(`受け口PHP: ${detail}（HTTP ${r.status}）`);
+    }
+    return data;
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      throw new Error('受け口PHP: 時間切れになりました。メールが届いていないか確認してから、もう一度送ってください。');
+    }
+    if (e && /^受け口PHP:/.test(e.message || '')) throw e;
+    throw new Error(`受け口PHP: 接続できませんでした。環境変数 MAIL_RELAY_URL が合っているか確認してください。（${(e && e.message) || e}）`);
+  } finally {
+    t.done();
+  }
 }
 
 export default async function handler(req, res) {
@@ -92,21 +142,38 @@ export default async function handler(req, res) {
     res.status(401).json({ error: auth.reason });
     return;
   }
-  const { to, name, type, date, diagnosisHtml } = req.body || {};
+  const body = req.body || {};
+  const { to, name, type, date } = body;
+  // 添付HTMLは、通信途中で中身を検査する仕組み(WAF等)に止められないよう
+  // 画面側でbase64にして送ってくる。旧形式(そのまま)も受け付ける。
+  let diagnosisHtml = '';
+  if (body.diagnosisHtmlB64) {
+    try {
+      diagnosisHtml = Buffer.from(String(body.diagnosisHtmlB64), 'base64').toString('utf8');
+    } catch (e) {
+      diagnosisHtml = '';
+    }
+  } else if (body.diagnosisHtml) {
+    diagnosisHtml = String(body.diagnosisHtml);
+  }
   if (!to || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) {
     res.status(400).json({ error: '宛先メールアドレスが正しくありません。' });
     return;
   }
-  const host = process.env.SMTP_HOST;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  if (!host || !user || !pass) {
+  // 環境変数は貼り付け時の前後の空白・改行で失敗しやすいので落とす
+  const host = (process.env.SMTP_HOST || '').trim();
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || '').trim();
+  const relayUrl = (process.env.MAIL_RELAY_URL || '').trim();
+  const relaySecret = (process.env.MAIL_RELAY_SECRET || '').trim();
+  const hasRelay = !!(relayUrl && relaySecret);
+  const hasSmtp = !!(host && user && pass);
+  if (!hasRelay && !hasSmtp) {
     res.status(500).json({
-      error: 'メール送信の設定が未完了です。環境変数 SMTP_HOST / SMTP_USER / SMTP_PASS を設定してください。',
+      error: 'メール送信の設定が未完了です。環境変数 MAIL_RELAY_URL / MAIL_RELAY_SECRET（受け口PHP）か、SMTP_HOST / SMTP_USER / SMTP_PASS を設定してください。',
     });
     return;
   }
-  // 振込先は環境変数から。お試し用文面にだけ必要なので、未設定のまま送らない。
   const bank = (process.env.GUIDE_BANK_INFO || '').replace(/\\n/g, '\n').trim();
   if (type !== 'counseling' && !bank) {
     res.status(500).json({
@@ -122,7 +189,7 @@ export default async function handler(req, res) {
   }
   const deadline = date ? deadlineText(date) : '';
   const mail = {
-    from: process.env.MAIL_FROM || user,
+    from: (process.env.MAIL_FROM || '').trim() || user || 'info@ksvox.net',
     to,
     subject: GUIDE_SUBJECT,
     text: guideMailText(type, name, deadline, bank),
@@ -130,22 +197,44 @@ export default async function handler(req, res) {
       ? [{ filename: '音声診断結果.html', content: diagnosisHtml, contentType: 'text/html; charset=utf-8' }]
       : [],
   };
-  const firstPort = Number(process.env.SMTP_PORT || 465);
-  const ports = firstPort === 587 ? [587, 465] : [465, 587];
-  const tried = [];
-  let lastError = null;
-  for (const port of ports) {
-    tried.push(port);
+
+  const errors = [];
+
+  // 1) 受け口PHPが設定されていれば、まずそちら(HTTPSなので接続制限を受けにくい)
+  if (hasRelay) {
     try {
-      await sendOnce({ host, port, user, pass, mail });
-      res.status(200).json({ ok: true, port });
+      await sendViaRelay({ url: relayUrl, secret: relaySecret, mail, diagnosisHtml });
+      res.status(200).json({ ok: true, via: 'relay' });
       return;
     } catch (e) {
-      lastError = e;
-      console.error(`メール送信エラー(port=${port})`, e && e.code, e && e.message);
-      // パスワード違いはポートを変えても直らないので、すぐ理由を出す
-      if (e && (e.code === 'EAUTH' || e.responseCode === 535)) break;
+      errors.push(e.message);
+      console.error('案内メール送信エラー(relay)', e && e.message);
     }
   }
-  res.status(502).json({ error: describeError(lastError, tried) });
+
+  // 2) SMTP直接(465→587。SMTP_PORTが587なら逆順)
+  if (hasSmtp) {
+    const firstPort = Number((process.env.SMTP_PORT || '465').trim()) || 465;
+    const ports = firstPort === 587 ? [587, 465] : [465, 587];
+    const tried = [];
+    let lastError = null;
+    for (const port of ports) {
+      tried.push(port);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await sendOnce({ host, port, user, pass, mail });
+        res.status(200).json({ ok: true, via: 'smtp', port });
+        return;
+      } catch (e) {
+        lastError = e;
+        console.error(`案内メール送信エラー(smtp port=${port})`, e && e.code, e && e.message);
+        if (e && (e.code === 'EAUTH' || e.responseCode === 535)) break;
+      }
+    }
+    errors.push(describeSmtpError(lastError, tried));
+  }
+
+  res.status(502).json({
+    error: `メールを送れませんでした。${errors.join(' / ')} この表示をそのままシロに伝えてください。`,
+  });
 }

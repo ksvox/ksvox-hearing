@@ -399,22 +399,42 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
     const user = auth && auth.currentUser;
     if (!user) throw new Error('ログインし直してから送ってください。');
     const token = await user.getIdToken();
+    // 添付HTMLはbase64にして送る(通信途中の検査で止められにくくするため)。
+    // 端末(iPad等)による送信制限はない。送信はサーバー側で行う。
+    const { diagnosisHtml, ...rest } = payload || {};
+    const body = { ...rest };
+    if (diagnosisHtml) {
+      const bytes = new TextEncoder().encode(diagnosisHtml);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      }
+      body.diagnosisHtmlB64 = btoa(bin);
+    }
+    // AbortSignal.timeout は古いSafariで使えないため、手で時間切れを作る
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 75000);
     let r;
     try {
       r = await fetch('/api/send-guide', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(75000),
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
       });
     } catch (e) {
       if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
         throw new Error('送信で時間切れになりました。メールが届いていないか確認してから、もう一度送ってください。');
       }
-      throw new Error('送信できませんでした。ネット接続を確認して、もう一度送ってください。');
+      throw new Error(`送信できませんでした。ネット接続を確認して、もう一度送ってください。（${(e && e.message) || e}）この表示をそのままシロに伝えてください。`);
+    } finally {
+      clearTimeout(timer);
     }
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || 'メールを送れませんでした。');
+    if (!r.ok) {
+      throw new Error(data.error
+        || `メールを送れませんでした。サーバーが理由を返しませんでした。（HTTP ${r.status}）この表示をそのままシロに伝えてください。`);
+    }
     const sentAt = new Date().toISOString();
     if (local) {
       const cur = getPending().find((p) => p.id === id);

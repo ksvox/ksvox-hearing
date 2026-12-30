@@ -8,7 +8,7 @@ import { loadFirebaseConfig, initFirebase } from '../lib/firebase';
 import { useCollectionData, useDocData, useOnline } from '../lib/useFirestore';
 import { getPending, upsertPending, removePending, getKiosk, setKiosk, getLocalPin, setLocalPin } from '../lib/local';
 import { emptyAnswers } from '../lib/formDef';
-import { todayStr, expireDate, closedYearMonthOf, newId, quiet, withTimeout, fullNameOf, namePartsOf } from '../lib/utils';
+import { todayStr, expireDate, closedYearMonthOf, newId, quiet, withTimeout, fullNameOf, namePartsOf, bestNameParts } from '../lib/utils';
 import Login from './Login';
 import PinSetup from './PinSetup';
 import ListScreen from './ListScreen';
@@ -232,13 +232,11 @@ function Main({ db, auth }) {
 
   // ---- リストの行 ----
   const rows = useMemo(() => {
-    const sheetName = new Map((sheets || []).map((s) => [s.id, fullNameOf(s.answers)]));
+    const sheetAnswers = new Map((sheets || []).map((s) => [s.id, s.answers]));
     const saved = (hearings || []).filter((h) => !pending.some((p) => p.id === h.id)).map((h) => {
-      const fromSheet = sheetName.get(h.id) || '';
-      const own = fullNameOf(h);
-      // 一覧用データが苗字だけでも、シート側にフルネームがあればそちらを表示
-      const name = fromSheet.length > own.length ? fromSheet : own;
-      return { ...h, ...namePartsOf({ ...h, name }) };
+      // 受講者が最初に記入した苗字・名前をフルネームで表示する。
+      // 一覧用データとシート本体のどちらかに名前が残っていれば拾う
+      return { ...h, ...bestNameParts(h, sheetAnswers.get(h.id)) };
     });
     const local = pending.map((p) => ({
       id: p.id, date: p.date, type: p.type, ...namePartsOf(p.answers), hopeClass: p.type === 'counseling' ? '' : p.answers.hopeClass,
@@ -395,35 +393,11 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
     onBack();
   };
 
-  // 氏名の修正(既存記録で名前が落ちていた場合もここで直せる)。
-  // 一覧用データ(hearings)とシート本体(hearingSheets)の両方を同じ値にする
-  const onUpdateName = async (familyName, givenName) => {
-    const parts = namePartsOf({ familyName, givenName });
-    if (local) {
-      const cur = getPending().find((x) => x.id === id);
-      if (cur) {
-        upsertPending({ ...cur, answers: { ...cur.answers, ...parts } });
-        refreshPending();
-      }
-      return;
-    }
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'hearings', id), { ...parts });
-    batch.update(doc(db, 'hearingSheets', id), {
-      'answers.name': parts.name,
-      'answers.familyName': parts.familyName,
-      'answers.givenName': parts.givenName,
-    });
-    await batch.commit();
-  };
-
   // 片方だけにフルネームが残っていたら、もう片方へ自動で補う
   const backfilled = useRef('');
   useEffect(() => {
     if (local || !meta || meta.sheetDeleted || !remote || !remote.answers) return;
-    const fromSheet = namePartsOf(remote.answers);
-    const fromMeta = namePartsOf(meta);
-    const best = fromSheet.name.length >= fromMeta.name.length ? fromSheet : fromMeta;
+    const best = bestNameParts(meta, remote.answers);
     const key = `${id}:${best.name}`;
     if (!best.name || backfilled.current === key) return;
     const metaStale = meta.name !== best.name || (meta.familyName || '') !== best.familyName
@@ -434,13 +408,9 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
     if (!metaStale && !sheetStale) return;
     backfilled.current = key;
     const batch = writeBatch(db);
-    if (metaStale) batch.update(doc(db, 'hearings', id), { ...best });
+    if (metaStale) batch.set(doc(db, 'hearings', id), { ...best }, { merge: true });
     if (sheetStale) {
-      batch.update(doc(db, 'hearingSheets', id), {
-        'answers.name': best.name,
-        'answers.familyName': best.familyName,
-        'answers.givenName': best.givenName,
-      });
+      batch.set(doc(db, 'hearingSheets', id), { answers: { ...best } }, { merge: true });
     }
     quiet(batch.commit());
   }, [db, id, local, meta, remote]);
@@ -464,7 +434,8 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const token = await Promise.race([
-        user.getIdToken(),
+        // 有効期限切れのログイン情報で失敗しないよう、まず更新を試みる
+        user.getIdToken(true).catch(() => user.getIdToken()),
         new Promise((_, reject) => {
           const check = setInterval(() => {
             if (ctrl.signal.aborted) {
@@ -477,7 +448,7 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
       ]);
       const r = await fetch('/api/send-guide', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', 'X-Id-Token': token },
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
@@ -500,24 +471,22 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
 
   // 送信設定の確認(メールは送らない)。受け口PHPのURL・合言葉と
   // SMTP接続が合っているかを、サーバー側で調べて表示する
-  const onCheckMailConfig = async () => {
-    const data = await postSendGuide({ checkOnly: true }, 30000);
+  const onCheckMailConfig = async (payload) => {
+    const data = await postSendGuide({ checkOnly: true, hearingId: id,
+      hasDiagnosis: !!(payload && payload.hasDiagnosis) }, 30000);
     return data.report || '設定確認の結果が返りませんでした。';
   };
 
   const onSendGuide = async (payload) => {
-    // 添付HTMLはbase64にして送る(通信途中の検査で止められにくくするため)。
+    // 添付の診断結果HTMLは画面から送らない。デプロイナウ前段が約16KBを
+    // 超えるPOSTを403で遮断するため(2026-12-30本番で確認)、保存済み
+    // シートのIDだけを送り、サーバーがFirestoreから読み取って添付する。
     // 端末(iPad等)による送信制限はない。送信はサーバー側で行う。
     const { diagnosisHtml, ...rest } = payload || {};
-    const body = { ...rest };
-    if (diagnosisHtml) {
-      const bytes = new TextEncoder().encode(diagnosisHtml);
-      let bin = '';
-      for (let i = 0; i < bytes.length; i += 0x8000) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-      }
-      body.diagnosisHtmlB64 = btoa(bin);
+    if (local && diagnosisHtml) {
+      throw new Error('診断結果を添付するには、先に「保存して一覧へ」で保存してください。保存後にシートを開き直して、案内メールを送ってください。');
     }
+    const body = { ...rest, hearingId: id, hasDiagnosis: !!diagnosisHtml };
     // サーバーは50秒以内に必ず結果を返す。画面側は65秒で見切る
     await postSendGuide(body, 65000);
     const sentAt = new Date().toISOString();
@@ -545,7 +514,6 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
         onDiagnosis={onDiagnosis}
         onSendGuide={onSendGuide}
         onCheckMailConfig={onCheckMailConfig}
-        onUpdateName={onUpdateName}
       />
     );
   }
@@ -559,7 +527,6 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
       onDiagnosis={onDiagnosis}
       onSendGuide={onSendGuide}
       onCheckMailConfig={onCheckMailConfig}
-      onUpdateName={onUpdateName}
       onStrokes={onStrokes}
       onBack={back}
       onDelete={() => onDelete(id, false)}

@@ -65,7 +65,7 @@ export default function ListScreen({ rows, pendingCount, online, saving, onSave,
         <div className="brand-mark">聴</div>
         <div className="brand-text">
           <h1>ヒアリングシート</h1>
-          <span>K's VOX（2026-12-30 v6）</span>
+          <span>K's VOX（2026-12-30 v7）</span>
         </div>
         <span className="spacer" />
         {!online && <span className="pill"><WifiOff size={14} /> オフライン</span>}

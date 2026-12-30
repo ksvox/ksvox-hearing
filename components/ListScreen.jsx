@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Plus, CloudUpload, Settings, WifiOff } from 'lucide-react';
 import { TYPES } from '../lib/formDef';
-import { formatDate, expireDate, daysUntil, closedYearMonthOf, formatYearMonth } from '../lib/utils';
+import { formatDate, expireDate, daysUntil, closedYearMonthOf, formatYearMonth, fullNameOf } from '../lib/utils';
 
 const FILTERS = [
   { key: 'all', label: 'すべて' },
@@ -65,7 +65,7 @@ export default function ListScreen({ rows, pendingCount, online, saving, onSave,
         <div className="brand-mark">聴</div>
         <div className="brand-text">
           <h1>ヒアリングシート</h1>
-          <span>K's VOX</span>
+          <span>K's VOX（氏名・宛名表示 2026-12-30）</span>
         </div>
         <span className="spacer" />
         {!online && <span className="pill"><WifiOff size={14} /> オフライン</span>}
@@ -106,7 +106,7 @@ export default function ListScreen({ rows, pendingCount, online, saving, onSave,
                       <span className={`closed-tag ${r.status === 'withdrawn' ? 'withdrawn' : ''}`}>
                         {r.status === 'withdrawn' ? '退学' : '未入門'}
                       </span>
-                      <span className="c-name">{r.name || '(名前なし)'}</span>
+                      <span className="c-name">{fullNameOf(r) || '(名前なし)'}</span>
                     </div>
                   ))}
                 </div>
@@ -125,7 +125,7 @@ export default function ListScreen({ rows, pendingCount, online, saving, onSave,
               <div key={r.id} className={`list-row ${closed ? 'closed' : ''}`} onClick={() => onOpen(r)}>
                 <span className="c-date">{closed ? formatYearMonth(closedYearMonthOf(r)) : formatDate(r.date)}</span>
                 <span>{closed ? '―' : <span className={`type-tag ${r.type}`}>{TYPES[r.type]?.short || r.type}</span>}</span>
-                <span className="c-name">{r.name || '(名前なし)'}</span>
+                <span className="c-name">{fullNameOf(r) || '(名前なし)'}</span>
                 <span className="c-class">{r.hopeClass || '―'}</span>
                 <span>{statusText(r)}</span>
                 <span className="c-act" onClick={(e) => e.stopPropagation()}>

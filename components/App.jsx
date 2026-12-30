@@ -8,7 +8,7 @@ import { loadFirebaseConfig, initFirebase } from '../lib/firebase';
 import { useCollectionData, useDocData, useOnline } from '../lib/useFirestore';
 import { getPending, upsertPending, removePending, getKiosk, setKiosk, getLocalPin, setLocalPin } from '../lib/local';
 import { emptyAnswers } from '../lib/formDef';
-import { todayStr, expireDate, closedYearMonthOf, newId, quiet, withTimeout } from '../lib/utils';
+import { todayStr, expireDate, closedYearMonthOf, newId, quiet, withTimeout, fullNameOf, splitName } from '../lib/utils';
 import Login from './Login';
 import PinSetup from './PinSetup';
 import ListScreen from './ListScreen';
@@ -92,6 +92,7 @@ async function cleanupExpired(db) {
 function Main({ db, auth }) {
   const online = useOnline();
   const hearings = useCollectionData(collection(db, 'hearings'), [db]);
+  const sheets = useCollectionData(collection(db, 'hearingSheets'), [db]);
   const keikoSettings = useDocData(doc(db, 'settings', 'main'), [db]);
   const [pending, setPendingState] = useState(() => getPending());
   const [kiosk, setKioskState] = useState(() => getKiosk());
@@ -166,7 +167,7 @@ function Main({ db, auth }) {
     batch.set(doc(db, 'hearings', p.id), {
       date: p.date,
       type: p.type,
-      name: p.answers.name || '',
+      name: fullNameOf(p.answers), familyName: p.answers.familyName || splitName(p.answers.name).familyName, givenName: p.answers.givenName || splitName(p.answers.name).givenName,
       kana: p.answers.kana || '',
       hopeClass: p.type === 'counseling' ? '' : p.answers.hopeClass || '',
       status: 'pending',
@@ -229,9 +230,15 @@ function Main({ db, auth }) {
 
   // ---- リストの行 ----
   const rows = useMemo(() => {
-    const saved = (hearings || []).filter((h) => !pending.some((p) => p.id === h.id));
+    const sheetName = new Map((sheets || []).map((s) => [s.id, fullNameOf(s.answers)]));
+    const saved = (hearings || []).filter((h) => !pending.some((p) => p.id === h.id)).map((h) => {
+      const fromSheet = sheetName.get(h.id) || '';
+      const own = fullNameOf(h);
+      // 一覧用データが苗字だけでも、シート側にフルネームがあればそちらを表示
+      return { ...h, name: fromSheet.length > own.length ? fromSheet : own };
+    });
     const local = pending.map((p) => ({
-      id: p.id, date: p.date, type: p.type, name: p.answers.name, hopeClass: p.type === 'counseling' ? '' : p.answers.hopeClass,
+      id: p.id, date: p.date, type: p.type, name: fullNameOf(p.answers), hopeClass: p.type === 'counseling' ? '' : p.answers.hopeClass,
       status: 'unsaved', createdAtMs: p.createdAt,
     }));
     const ms = (h) => h.createdAtMs || (h.createdAt && h.createdAt.toMillis ? h.createdAt.toMillis() : 0);
@@ -447,7 +454,7 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
   if (local) {
     return (
       <SheetScreen
-        meta={{ id, date: local.date, type: local.type, name: local.answers.name }}
+        meta={{ id, date: local.date, type: local.type, name: fullNameOf(local.answers) }}
         sheet={{ answers: local.answers, strokes: local.strokes, voiceDiagnosis: local.voiceDiagnosis }}
         unsaved
         onStrokes={onStrokes}

@@ -3,7 +3,7 @@ import { ChevronLeft, CloudUpload } from 'lucide-react';
 import AnswerSummary from './AnswerSummary';
 import InkPad from './InkPad';
 import Modal from './Modal';
-import { formatDate, deadlineText } from '../lib/utils';
+import { formatDate, deadlineText, fullNameOf } from '../lib/utils';
 import { emailOf } from '../lib/formDef';
 import { GUIDE_SUBJECT, guideMailText } from '../lib/guideMail';
 
@@ -18,7 +18,11 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
 
   const diagnosis = sheet && sheet.voiceDiagnosis;
   const to = sheet && sheet.answers ? emailOf(sheet.answers) : '';
-  const guideText = meta.date ? guideMailText(meta.type, meta.name, deadlineText(meta.date)) : '';
+  // メールの宛名は「苗字 名前 さま」。一覧用データが苗字だけでも、
+  // シート側にフルネームがあればそちらを使う
+  const fullName = [fullNameOf(sheet && sheet.answers), fullNameOf(meta), meta.name || '']
+    .sort((a, b) => b.length - a.length)[0] || '';
+  const guideText = meta.date ? guideMailText(meta.type, fullName, deadlineText(meta.date)) : '';
   const hasTodo = guideText.includes('【要入力');
 
   // 音声診断(iframe)から結果を受け取る
@@ -39,7 +43,7 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
     setSending(true);
     setSendMsg('');
     try {
-      await onSendGuide({ to, name: meta.name, type: meta.type, date: meta.date,
+      await onSendGuide({ to, name: fullName, type: meta.type, date: meta.date,
         diagnosisHtml: diagnosis ? diagnosis.html : '' });
       setAskSend(false);
       setSendMsg(`案内メールを ${to} へ送りました。`);

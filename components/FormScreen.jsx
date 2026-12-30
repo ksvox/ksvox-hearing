@@ -4,7 +4,7 @@ import {
   TYPES, OCCUPATIONS, HOPE_CLASSES, EMAIL_DOMAINS, SELF_CHECKS, MOTIVES, CONCERNS,
   PRIORITIES, MUSIC_EXP, MY_SONG, YNU, PRIVACY_NOTE,
 } from '../lib/formDef';
-import { calcAge } from '../lib/utils';
+import { calcAge, splitName } from '../lib/utils';
 import { Section, Field, Chips, MultiChips, SelfScale, QuestionRow, ScheduleTable } from './FormParts';
 import Modal from './Modal';
 
@@ -32,7 +32,8 @@ export default function FormScreen({ draft, onChange, onComplete, onTeacher }) {
 
   const tryComplete = () => {
     const miss = [];
-    if (!a.name.trim()) miss.push('お名前');
+    if (!(a.familyName || splitName(a.name).familyName).trim()) miss.push('苗字');
+    if (!(a.givenName || splitName(a.name).givenName).trim()) miss.push('名前');
     if (!a.kana.trim()) miss.push('ふりがな');
     if (!a.phone.trim() && !a.emailLocal.trim()) miss.push('電話番号またはメールアドレス');
     setMissing(miss);
@@ -80,8 +81,11 @@ export default function FormScreen({ draft, onChange, onComplete, onTeacher }) {
 
         <Section title="基本情報">
           <div className="f-grid">
-            <Field label="お名前" required>
-              <input className="f-input" autoComplete="off" placeholder="例)山田 花子" value={a.name} onChange={(e) => set({ name: e.target.value })} />
+            <Field label="苗字" required>
+              <input className="f-input" autoComplete="off" placeholder="例)山田" value={a.familyName ?? splitName(a.name).familyName} onChange={(e) => { const familyName = e.target.value; const givenName = a.givenName ?? splitName(a.name).givenName; set({ familyName, givenName, name: [familyName, givenName].filter(Boolean).join(' ') }); }} />
+            </Field>
+            <Field label="名前" required>
+              <input className="f-input" autoComplete="off" placeholder="例)花子" value={a.givenName ?? splitName(a.name).givenName} onChange={(e) => { const givenName = e.target.value; const familyName = a.familyName ?? splitName(a.name).familyName; set({ familyName, givenName, name: [familyName, givenName].filter(Boolean).join(' ') }); }} />
             </Field>
             <Field label="ふりがな" required>
               <input className="f-input" autoComplete="off" placeholder="例)やまだ はなこ" value={a.kana} onChange={(e) => set({ kana: e.target.value })} />

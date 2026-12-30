@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Plus, CloudUpload, Settings, WifiOff } from 'lucide-react';
 import { TYPES } from '../lib/formDef';
-import { formatDate, expireDate, daysUntil } from '../lib/utils';
+import { formatDate, expireDate, daysUntil, closedYearMonthOf, formatYearMonth } from '../lib/utils';
 
 const FILTERS = [
   { key: 'all', label: 'すべて' },
@@ -13,7 +13,7 @@ const FILTERS = [
 function statusText(r) {
   if (r.status === 'unsaved') return <span className="pill warn">未保存</span>;
   if (r.status === 'enrolled') return <span className="st enrolled">入門 {formatDate(r.enrolledAt)}</span>;
-  if (r.status === 'withdrawn') return <span className="st">退学 {formatDate(r.withdrawnAt)}</span>;
+  if (r.status === 'withdrawn') return <span className="st">退学</span>;
   if (r.status === 'notEnrolled') return <span className="st">未入門</span>;
   const left = daysUntil(expireDate(r.date));
   return (
@@ -44,6 +44,21 @@ export default function ListScreen({ rows, pendingCount, online, saving, onSave,
     return r.status === 'notEnrolled' || r.status === 'withdrawn';
   });
 
+  // 未入門・退学は年ごとにまとめ、各年の上部に合計件数を出す(新しい年・月が上)
+  const closedByYear = useMemo(() => {
+    const groups = new Map();
+    rows
+      .filter((r) => r.status === 'notEnrolled' || r.status === 'withdrawn')
+      .map((r) => ({ ...r, ym: closedYearMonthOf(r) }))
+      .sort((a, b) => (a.ym === b.ym ? 0 : a.ym < b.ym ? 1 : -1))
+      .forEach((r) => {
+        const year = r.ym ? r.ym.slice(0, 4) : '年月不明';
+        if (!groups.has(year)) groups.set(year, []);
+        groups.get(year).push(r);
+      });
+    return [...groups.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1));
+  }, [rows]);
+
   return (
     <div className="page">
       <header className="topbar">
@@ -73,6 +88,32 @@ export default function ListScreen({ rows, pendingCount, online, saving, onSave,
           ))}
         </div>
 
+        {filter === 'closed' ? (
+          <div className="closed-list">
+            {closedByYear.length === 0 && (
+              <div className="list"><p className="muted empty">該当する記録はありません。</p></div>
+            )}
+            {closedByYear.map(([year, items]) => (
+              <section key={year} className="closed-year">
+                <h2 className="closed-year-head">
+                  <span>{year === '年月不明' ? year : `${year}年`}</span>
+                  <span className="closed-year-total">合計 {items.length}件</span>
+                </h2>
+                <div className="list">
+                  {items.map((r) => (
+                    <div key={r.id} className="closed-row" onClick={() => onOpen(r)}>
+                      <span className="closed-ym">{formatYearMonth(r.ym)}</span>
+                      <span className={`closed-tag ${r.status === 'withdrawn' ? 'withdrawn' : ''}`}>
+                        {r.status === 'withdrawn' ? '退学' : '未入門'}
+                      </span>
+                      <span className="c-name">{r.name || '(名前なし)'}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        ) : (
         <div className="list">
           <div className="list-head">
             <span>受講日</span><span>受講内容</span><span>氏名</span><span>希望クラス</span><span>入門有無</span><span />
@@ -82,8 +123,8 @@ export default function ListScreen({ rows, pendingCount, online, saving, onSave,
             const closed = r.status === 'notEnrolled' || r.status === 'withdrawn';
             return (
               <div key={r.id} className={`list-row ${closed ? 'closed' : ''}`} onClick={() => onOpen(r)}>
-                <span className="c-date">{formatDate(r.date)}</span>
-                <span><span className={`type-tag ${r.type}`}>{TYPES[r.type]?.short || r.type}</span></span>
+                <span className="c-date">{closed ? formatYearMonth(closedYearMonthOf(r)) : formatDate(r.date)}</span>
+                <span>{closed ? '―' : <span className={`type-tag ${r.type}`}>{TYPES[r.type]?.short || r.type}</span>}</span>
                 <span className="c-name">{r.name || '(名前なし)'}</span>
                 <span className="c-class">{r.hopeClass || '―'}</span>
                 <span>{statusText(r)}</span>
@@ -109,6 +150,7 @@ export default function ListScreen({ rows, pendingCount, online, saving, onSave,
             );
           })}
         </div>
+        )}
       </div>
     </div>
   );

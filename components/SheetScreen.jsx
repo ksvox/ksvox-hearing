@@ -18,7 +18,7 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
 
   const diagnosis = sheet && sheet.voiceDiagnosis;
   const to = sheet && sheet.answers ? emailOf(sheet.answers) : '';
-  const guideText = guideMailText(meta.type, meta.name, deadlineText(meta.date));
+  const guideText = meta.date ? guideMailText(meta.type, meta.name, deadlineText(meta.date)) : '';
   const hasTodo = guideText.includes('【要入力');
 
   // 音声診断(iframe)から結果を受け取る
@@ -70,7 +70,7 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
         {sheet === null && (
           <div className="card deleted-note">
             <p>このシートの中身は削除済みです。</p>
-            <p className="muted">リストの記録({meta.name}さん)だけが残っています。</p>
+            <p className="muted">年月・区分・名前の記録({meta.name}さん)だけが残っています。</p>
           </div>
         )}
         {sheet && (

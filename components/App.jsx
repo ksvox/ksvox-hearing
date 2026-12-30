@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
-  addDoc, collection, deleteDoc, doc, getDocs, onSnapshot, query, serverTimestamp, setDoc,
+  addDoc, collection, deleteDoc, deleteField, doc, getDocs, onSnapshot, query, serverTimestamp, setDoc,
   updateDoc, where, writeBatch,
 } from 'firebase/firestore';
 import { loadFirebaseConfig, initFirebase } from '../lib/firebase';
 import { useCollectionData, useDocData, useOnline } from '../lib/useFirestore';
 import { getPending, upsertPending, removePending, getKiosk, setKiosk, getLocalPin, setLocalPin } from '../lib/local';
 import { emptyAnswers } from '../lib/formDef';
-import { todayStr, expireDate, newId, quiet, withTimeout } from '../lib/utils';
+import { todayStr, expireDate, closedYearMonthOf, newId, quiet, withTimeout } from '../lib/utils';
 import Login from './Login';
 import PinSetup from './PinSetup';
 import ListScreen from './ListScreen';
@@ -51,18 +51,42 @@ export default function App() {
   return <Main db={fb.db} auth={fb.auth} />;
 }
 
-// 受講日から31日(1ヶ月)たっても入門していないシートの中身を削除する(アプリを開いた時に実行)
+// 削除後に残すのは年月・区分・名前だけ。それ以外の項目は消す
+const CLOSED_DROP_FIELDS = ['date', 'type', 'kana', 'hopeClass', 'enrolledAt', 'enrolledClass', 'withdrawnAt', 'createdAt'];
+function closedRecordFields(status, yearMonth) {
+  const fields = { status, closedYearMonth: yearMonth, sheetDeleted: true };
+  CLOSED_DROP_FIELDS.forEach((k) => { fields[k] = deleteField(); });
+  return fields;
+}
+
+// 受講日から31日(1ヶ月)たっても入門していないシートの中身を削除する(アプリを開いた時に実行)。
+// 既に未入門・退学になっている旧記録も、年月・区分・名前だけに絞る
 async function cleanupExpired(db) {
-  const snap = await getDocs(query(collection(db, 'hearings'), where('status', '==', 'pending')));
   const today = todayStr();
-  const expired = snap.docs.filter((d) => d.data().date && expireDate(d.data().date) <= today);
-  if (!expired.length) return;
+  const [pendingSnap, closedSnap] = await Promise.all([
+    getDocs(query(collection(db, 'hearings'), where('status', '==', 'pending'))),
+    getDocs(query(collection(db, 'hearings'), where('status', 'in', ['notEnrolled', 'withdrawn']))),
+  ]);
   const batch = writeBatch(db);
-  expired.forEach((d) => {
-    batch.update(doc(db, 'hearings', d.id), { status: 'notEnrolled', sheetDeleted: true });
+  let ops = 0;
+  pendingSnap.docs
+    .filter((d) => d.data().date && expireDate(d.data().date) <= today)
+    .forEach((d) => {
+      batch.update(doc(db, 'hearings', d.id),
+        closedRecordFields('notEnrolled', expireDate(d.data().date).slice(0, 7)));
+      batch.delete(doc(db, 'hearingSheets', d.id));
+      ops += 1;
+    });
+  closedSnap.docs.forEach((d) => {
+    const data = d.data();
+    const needsScrub = !data.closedYearMonth || CLOSED_DROP_FIELDS.some((k) => k in data);
+    if (!needsScrub) return;
+    batch.update(doc(db, 'hearings', d.id),
+      closedRecordFields(data.status, closedYearMonthOf(data)));
     batch.delete(doc(db, 'hearingSheets', d.id));
+    ops += 1;
   });
-  await batch.commit();
+  if (ops) await batch.commit();
 }
 
 function Main({ db, auth }) {
@@ -211,7 +235,8 @@ function Main({ db, auth }) {
       status: 'unsaved', createdAtMs: p.createdAt,
     }));
     const ms = (h) => h.createdAtMs || (h.createdAt && h.createdAt.toMillis ? h.createdAt.toMillis() : 0);
-    return [...local, ...saved].sort((a, b) => (a.date === b.date ? ms(b) - ms(a) : a.date < b.date ? 1 : -1));
+    const sortDate = (h) => h.date || (h.closedYearMonth ? `${h.closedYearMonth}-01` : '');
+    return [...local, ...saved].sort((a, b) => (sortDate(a) === sortDate(b) ? ms(b) - ms(a) : sortDate(a) < sortDate(b) ? 1 : -1));
   }, [hearings, pending]);
 
   // ---- 入門・退学・削除 ----
@@ -226,7 +251,7 @@ function Main({ db, auth }) {
   };
   const withdraw = (row, date) => {
     const batch = writeBatch(db);
-    batch.update(doc(db, 'hearings', row.id), { status: 'withdrawn', withdrawnAt: date, sheetDeleted: true });
+    batch.update(doc(db, 'hearings', row.id), closedRecordFields('withdrawn', date.slice(0, 7)));
     batch.delete(doc(db, 'hearingSheets', row.id));
     quiet(batch.commit());
     setNotice(`${row.name}さんを退学にし、シートの中身を削除しました。`);

@@ -51,7 +51,7 @@ export default function App() {
   return <Main db={fb.db} auth={fb.auth} />;
 }
 
-// 受講日から3ヶ月たっても入門していないシートの中身を削除する(アプリを開いた時に実行)
+// 受講日から31日(1ヶ月)たっても入門していないシートの中身を削除する(アプリを開いた時に実行)
 async function cleanupExpired(db) {
   const snap = await getDocs(query(collection(db, 'hearings'), where('status', '==', 'pending')));
   const today = todayStr();
@@ -152,7 +152,7 @@ function Main({ db, auth }) {
       sheetDeleted: false,
       createdAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'hearingSheets', p.id), { answers: p.answers, strokes: p.strokes || [] });
+    batch.set(doc(db, 'hearingSheets', p.id), { answers: p.answers, strokes: p.strokes || [], voiceDiagnosis: p.voiceDiagnosis || null, guideSentAt: p.guideSentAt || null });
     await withTimeout(batch.commit(), 20000);
     removePending(p.id);
   };
@@ -283,7 +283,7 @@ function Main({ db, auth }) {
   if (nav.screen === 'start') {
     screen = <StartScreen onStart={startKiosk} onBack={() => setNav({ screen: 'list' })} />;
   } else if (nav.screen === 'sheet') {
-    screen = <SheetRoute key={nav.id} db={db} id={nav.id} hearings={hearings} pending={pending} refreshPending={refreshPending}
+    screen = <SheetRoute key={nav.id} db={db} auth={auth} id={nav.id} hearings={hearings} pending={pending} refreshPending={refreshPending}
       onBack={() => setNav({ screen: 'list' })} onDelete={deleteRecord} onSaveNow={saveOneAndBack} />;
   } else {
     screen = (
@@ -325,7 +325,7 @@ function Main({ db, auth }) {
 }
 
 // 1件のシートを開く(未保存ならiPadから、保存済みならFirebaseから)
-function SheetRoute({ db, id, hearings, pending, refreshPending, onBack, onDelete, onSaveNow }) {
+function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, onDelete, onSaveNow }) {
   const local = pending.find((p) => p.id === id);
   const meta = (hearings || []).find((h) => h.id === id);
   const remote = useDocData(local ? null : doc(db, 'hearingSheets', id), [id, !!local]);
@@ -360,11 +360,41 @@ function SheetRoute({ db, id, hearings, pending, refreshPending, onBack, onDelet
     onBack();
   };
 
+  const onDiagnosis = (diagnosis) => {
+    if (local) {
+      const cur = getPending().find((p) => p.id === id);
+      if (cur) { upsertPending({ ...cur, voiceDiagnosis: diagnosis }); refreshPending(); }
+    } else {
+      quiet(setDoc(doc(db, 'hearingSheets', id), { voiceDiagnosis: diagnosis }, { merge: true }));
+    }
+  };
+
+  const onSendGuide = async (payload) => {
+    if (!navigator.onLine) throw new Error('ネットに接続してから送ってください。');
+    const user = auth && auth.currentUser;
+    if (!user) throw new Error('ログインし直してから送ってください。');
+    const token = await user.getIdToken();
+    const r = await fetch('/api/send-guide', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(payload),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'メールを送れませんでした。');
+    const sentAt = new Date().toISOString();
+    if (local) {
+      const cur = getPending().find((p) => p.id === id);
+      if (cur) { upsertPending({ ...cur, guideSentAt: sentAt }); refreshPending(); }
+    } else {
+      quiet(setDoc(doc(db, 'hearingSheets', id), { guideSentAt: sentAt }, { merge: true }));
+    }
+  };
+
   if (local) {
     return (
       <SheetScreen
-        meta={{ date: local.date, type: local.type, name: local.answers.name }}
-        sheet={{ answers: local.answers, strokes: local.strokes }}
+        meta={{ id, date: local.date, type: local.type, name: local.answers.name }}
+        sheet={{ answers: local.answers, strokes: local.strokes, voiceDiagnosis: local.voiceDiagnosis }}
         unsaved
         onStrokes={onStrokes}
         onBack={back}
@@ -373,6 +403,8 @@ function SheetRoute({ db, id, hearings, pending, refreshPending, onBack, onDelet
           onSaveNow(id);
         }}
         onDelete={() => onDelete(id, true)}
+        onDiagnosis={onDiagnosis}
+        onSendGuide={onSendGuide}
       />
     );
   }
@@ -381,8 +413,10 @@ function SheetRoute({ db, id, hearings, pending, refreshPending, onBack, onDelet
   }
   return (
     <SheetScreen
-      meta={meta}
+      meta={{ ...meta, id }}
       sheet={meta.sheetDeleted ? null : remote}
+      onDiagnosis={onDiagnosis}
+      onSendGuide={onSendGuide}
       onStrokes={onStrokes}
       onBack={back}
       onDelete={() => onDelete(id, false)}

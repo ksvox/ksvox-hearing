@@ -399,11 +399,20 @@ function SheetRoute({ db, auth, id, hearings, pending, refreshPending, onBack, o
     const user = auth && auth.currentUser;
     if (!user) throw new Error('ログインし直してから送ってください。');
     const token = await user.getIdToken();
-    const r = await fetch('/api/send-guide', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify(payload),
-    });
+    let r;
+    try {
+      r = await fetch('/api/send-guide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(75000),
+      });
+    } catch (e) {
+      if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+        throw new Error('送信で時間切れになりました。メールが届いていないか確認してから、もう一度送ってください。');
+      }
+      throw new Error('送信できませんでした。ネット接続を確認して、もう一度送ってください。');
+    }
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || 'メールを送れませんでした。');
     const sentAt = new Date().toISOString();

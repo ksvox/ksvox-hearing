@@ -3702,7 +3702,7 @@ updateTopState();
          const src=srcCanvases[i]; if(!src)return;
          const img=document.createElement('img');
          img.alt='診断グラフ'; img.style.cssText='width:100%;height:auto;background:#fff;border:1px solid #d8ddd2;border-radius:12px';
-         try{img.src=src.toDataURL('image/jpeg',0.82);}catch(e){}
+         try{const sc=Math.min(1,900/(src.width||900));if(sc<1){const t=document.createElement('canvas');t.width=Math.round(src.width*sc);t.height=Math.round(src.height*sc);t.getContext('2d').drawImage(src,0,0,t.width,t.height);img.src=t.toDataURL('image/jpeg',0.72);}else img.src=src.toDataURL('image/jpeg',0.72);}catch(e){}
          c.replaceWith(img);
        });
        const css='body{font-family:sans-serif;background:#f7f5ef;color:#222;margin:0;padding:16px;line-height:1.8}'

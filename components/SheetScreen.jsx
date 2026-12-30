@@ -140,7 +140,7 @@ export default function SheetScreen({ meta, sheet, unsaved, onStrokes, onBack, o
           <div className="modal-actions">
             <button className="btn" onClick={() => setAskSend(false)}>やめる</button>
             <button className="btn primary" disabled={sending} onClick={sendGuide}>
-              {sending ? '送信中…' : 'この内容で送る'}
+              {sending ? '送信中…（最大1分ほど）' : 'この内容で送る'}
             </button>
           </div>
         </Modal>
